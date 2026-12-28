@@ -1,0 +1,801 @@
+Project CoachMate {
+  database_type: 'PostgreSQL'
+  Note: 'Phase 1 target schema; 32 core tables. Check constraints and indexes are named. Partial indexes, deferred triggers and exclusion constraints are documented in 02_DATABASE_DESIGN.md and require explicit PostgreSQL migration SQL.'
+}
+
+Table users {
+  id uuid [pk]
+  email varchar(320) [not null]
+  normalized_email varchar(320) [not null]
+  password_hash text [not null]
+  display_name varchar(120) [not null]
+  phone varchar(32)
+  role varchar(20) [not null, note: 'STUDENT | COACH | ORGANIZER | ADMIN; one role only']
+  account_status varchar(20) [not null, note: 'ACTIVE | SUSPENDED']
+  email_verified_at timestamptz
+  security_version integer [not null, default: 1]
+  last_login_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    normalized_email [unique, name: 'users_normalized_email_uq']
+    (role, account_status, created_at) [name: 'users_role_status_created_ix']
+  }
+  checks {
+    `role in ('STUDENT','COACH','ORGANIZER','ADMIN')` [name: 'users_role_ck']
+    `account_status in ('ACTIVE','SUSPENDED')` [name: 'users_account_status_ck']
+    `length(trim(display_name)) > 0` [name: 'users_display_name_ck']
+    `security_version > 0 and row_version > 0` [name: 'users_version_ck']
+  }
+}
+
+Table refresh_sessions {
+  id uuid [pk]
+  user_id uuid [not null]
+  family_id uuid [not null]
+  token_hash bytea [not null]
+  replaced_by_session_id uuid
+  created_at timestamptz [not null]
+  expires_at timestamptz [not null]
+  consumed_at timestamptz
+  revoked_at timestamptz
+  revoke_reason varchar(40)
+  created_by_ip inet
+  user_agent varchar(512)
+  device_label varchar(100)
+  indexes {
+    token_hash [unique, name: 'refresh_sessions_token_hash_uq']
+    (user_id, revoked_at, expires_at) [name: 'refresh_sessions_user_expiry_ix']
+    (family_id, created_at) [name: 'refresh_sessions_family_created_ix']
+  }
+  checks {
+    `expires_at > created_at` [name: 'refresh_sessions_expiry_ck']
+    `not (consumed_at is not null and revoked_at is not null)` [name: 'refresh_sessions_terminal_state_ck']
+  }
+  Note: 'Partial unique current-family index: (family_id) WHERE consumed_at IS NULL AND revoked_at IS NULL. PostgreSQL migration SQL.'
+}
+
+Table student_profiles {
+  user_id uuid [pk]
+  area varchar(80)
+  skill_level varchar(30) [not null]
+  avatar_object_key varchar(512)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  checks {
+    `skill_level in ('BEGINNER','BASIC','INTERMEDIATE','ADVANCED')` [name: 'student_profiles_skill_ck']
+  }
+}
+
+Table coach_profiles {
+  user_id uuid [pk]
+  bio text [not null, default: '']
+  area varchar(80) [not null]
+  specialty_codes text[] [not null, default: '{}']
+  avatar_object_key varchar(512)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+}
+
+Table organizer_profiles {
+  user_id uuid [pk]
+  display_name varchar(120) [not null]
+  contact_email varchar(320)
+  contact_phone varchar(32)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+}
+
+Table coach_applications {
+  id uuid [pk]
+  user_id uuid [not null]
+  bio text [not null]
+  area varchar(80) [not null]
+  status varchar(20) [not null]
+  reviewed_by_user_id uuid
+  reviewed_at timestamptz
+  rejection_reason varchar(1000)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (status, created_at) [name: 'coach_applications_status_created_ix']
+    (id, user_id) [unique, name: 'coach_applications_id_user_uq']
+  }
+  checks {
+    `status in ('PENDING','APPROVED','REJECTED')` [name: 'coach_applications_status_ck']
+    `(status = 'PENDING' and reviewed_by_user_id is null and reviewed_at is null and rejection_reason is null) or (status = 'APPROVED' and reviewed_by_user_id is not null and reviewed_at is not null and rejection_reason is null) or (status = 'REJECTED' and reviewed_by_user_id is not null and reviewed_at is not null and length(trim(rejection_reason)) > 0)` [name: 'coach_applications_review_state_ck']
+  }
+  Note: 'Partial unique index: user_id WHERE status = PENDING. Name ux_coach_applications_pending_user.'
+}
+
+Table audit_logs {
+  id uuid [pk]
+  actor_user_id uuid
+  actor_id_snapshot uuid
+  action varchar(80) [not null]
+  resource_type varchar(80) [not null]
+  resource_id uuid
+  occurred_at timestamptz [not null]
+  correlation_id uuid [not null]
+  metadata jsonb [not null, default: '{}']
+  indexes {
+    (occurred_at) [name: 'audit_logs_occurred_ix']
+    (actor_user_id, occurred_at) [name: 'audit_logs_actor_occurred_ix']
+    (resource_type, resource_id, occurred_at) [name: 'audit_logs_resource_occurred_ix']
+  }
+  checks {
+    `jsonb_typeof(metadata) = 'object'` [name: 'audit_logs_metadata_object_ck']
+  }
+}
+
+Table cancellation_policies {
+  id uuid [pk]
+  product_type varchar(20) [not null]
+  version_no integer [not null]
+  name varchar(120) [not null]
+  rules jsonb [not null]
+  effective_from timestamptz [not null]
+  effective_until timestamptz
+  created_by_user_id uuid [not null]
+  created_at timestamptz [not null]
+  indexes {
+    (product_type, version_no) [unique, name: 'cancellation_policies_product_version_uq']
+    (product_type, effective_from) [name: 'cancellation_policies_effective_ix']
+  }
+  checks {
+    `product_type in ('COURSE','TOURNAMENT')` [name: 'cancellation_policies_product_ck']
+    `version_no > 0` [name: 'cancellation_policies_version_ck']
+    `effective_until is null or effective_until > effective_from` [name: 'cancellation_policies_effective_range_ck']
+    `jsonb_typeof(rules) = 'array'` [name: 'cancellation_policies_rules_array_ck']
+  }
+  Note: 'Rows are immutable policy versions. No overlapping active intervals per product; enforce with exclusion constraint or serialized admin command.'
+}
+
+Table courses {
+  id uuid [pk]
+  coach_user_id uuid [not null]
+  title varchar(180) [not null]
+  description text [not null]
+  content text
+  objectives text
+  requirements text
+  course_type varchar(30) [not null]
+  skill_level varchar(30) [not null]
+  venue_name varchar(180) [not null]
+  area varchar(80) [not null]
+  time_zone_id varchar(80) [not null]
+  start_date date [not null]
+  end_date date
+  session_count integer [not null]
+  session_minutes integer [not null]
+  min_students integer [not null]
+  max_students integer [not null]
+  total_fee_vnd bigint [not null]
+  status varchar(20) [not null]
+  cover_object_key varchar(512)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (status, start_date) [name: 'courses_status_start_ix']
+    (coach_user_id, status) [name: 'courses_coach_status_ix']
+    (area, skill_level, status) [name: 'courses_area_level_status_ix']
+  }
+  checks {
+    `course_type in ('BEGINNER','CLINIC','GROUP','INDIVIDUAL','ADVANCED')` [name: 'courses_type_ck']
+    `skill_level in ('BEGINNER','BASIC','INTERMEDIATE','ADVANCED')` [name: 'courses_level_ck']
+    `status in ('DRAFT','PUBLISHED','PAUSED','ARCHIVED')` [name: 'courses_status_ck']
+    `min_students > 0 and max_students >= min_students` [name: 'courses_capacity_ck']
+    `session_count > 0 and session_minutes > 0 and total_fee_vnd >= 0` [name: 'courses_price_session_ck']
+    `end_date is null or end_date >= start_date` [name: 'courses_date_ck']
+  }
+}
+
+Table course_sessions {
+  id uuid [pk]
+  course_id uuid [not null]
+  sequence_no integer [not null]
+  starts_at timestamptz [not null]
+  ends_at timestamptz [not null]
+  time_zone_id varchar(80) [not null]
+  venue_name varchar(180) [not null]
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  indexes {
+    (course_id, sequence_no) [unique, name: 'course_sessions_course_sequence_uq']
+    (course_id, starts_at) [name: 'course_sessions_course_start_ix']
+  }
+  checks {
+    `sequence_no > 0 and ends_at > starts_at` [name: 'course_sessions_order_time_ck']
+    `status in ('SCHEDULED','CANCELLED','COMPLETED')` [name: 'course_sessions_status_ck']
+  }
+}
+
+Table course_enrollments {
+  id uuid [pk]
+  course_id uuid [not null]
+  student_user_id uuid [not null]
+  status varchar(24) [not null]
+  price_vnd_snapshot bigint [not null]
+  commission_rule_id uuid [not null]
+  commission_rate_bps_snapshot integer [not null]
+  commission_vnd_snapshot bigint [not null]
+  payment_fee_vnd_snapshot bigint [not null]
+  cancellation_policy_id uuid [not null]
+  cancellation_policy_snapshot jsonb [not null]
+  hold_expires_at timestamptz
+  completed_at timestamptz
+  cancelled_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (course_id, status, created_at) [name: 'course_enrollments_course_status_ix']
+    (student_user_id, created_at) [name: 'course_enrollments_student_created_ix']
+  }
+  checks {
+    `status in ('AWAITING_PAYMENT','CONFIRMED','COMPLETED','CANCELLED','EXPIRED','REFUND_PENDING','REFUNDED')` [name: 'course_enrollments_status_ck']
+    `price_vnd_snapshot >= 0 and commission_vnd_snapshot >= 0 and payment_fee_vnd_snapshot >= 0` [name: 'course_enrollments_amount_ck']
+    `commission_rate_bps_snapshot between 0 and 10000` [name: 'course_enrollments_commission_rate_ck']
+    `jsonb_typeof(cancellation_policy_snapshot) = 'object'` [name: 'course_enrollments_policy_snapshot_ck']
+  }
+  Note: 'Partial unique active student/course index for AWAITING_PAYMENT and CONFIRMED; seat capacity is serialized by locking courses row.'
+}
+
+Table course_reviews {
+  id uuid [pk]
+  enrollment_id uuid [not null, unique]
+  rating smallint [not null]
+  review_text varchar(2000)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  checks {
+    `rating between 1 and 5` [name: 'course_reviews_rating_ck']
+  }
+  Note: 'Enrollment must be completed and IDs must match its course/student/coach; validate in service and deferred constraint trigger.'
+}
+
+Table payment_transactions {
+  id uuid [pk]
+  payer_user_id uuid [not null]
+  course_enrollment_id uuid
+  tournament_registration_id uuid
+  coach_pro_subscription_id uuid
+  purpose varchar(30) [not null]
+  amount_vnd bigint [not null]
+  currency_code char(3) [not null, default: 'VND']
+  provider varchar(40) [not null]
+  payment_method varchar(40)
+  provider_reference varchar(180)
+  idempotency_key varchar(128) [not null]
+  status varchar(24) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  settled_at timestamptz
+  row_version integer [not null, default: 1]
+  indexes {
+    (payer_user_id, created_at) [name: 'payment_transactions_payer_created_ix']
+    (provider, provider_reference) [unique, name: 'payment_transactions_provider_ref_uq']
+    (payer_user_id, idempotency_key) [unique, name: 'payment_transactions_idempotency_uq']
+  }
+  checks {
+    `num_nonnulls(course_enrollment_id, tournament_registration_id, coach_pro_subscription_id) = 1` [name: 'payment_transactions_one_target_ck']
+    `amount_vnd >= 0 and currency_code = 'VND'` [name: 'payment_transactions_amount_ck']
+    `status in ('PENDING','REQUIRES_ACTION','SUCCEEDED','FAILED','CANCELLED','REFUND_PENDING','PARTIALLY_REFUNDED','REFUNDED')` [name: 'payment_transactions_status_ck']
+  }
+}
+
+Table payment_webhook_events {
+  id uuid [pk]
+  payment_transaction_id uuid [not null]
+  provider varchar(40) [not null]
+  provider_event_id varchar(180) [not null]
+  signature_verified_at timestamptz [not null]
+  payload_evidence jsonb [not null]
+  processing_status varchar(20) [not null]
+  received_at timestamptz [not null]
+  processed_at timestamptz
+  indexes {
+    (provider, provider_event_id) [unique, name: 'payment_webhook_provider_event_uq']
+    (processing_status, received_at) [name: 'payment_webhook_status_received_ix']
+  }
+  checks {
+    `processing_status in ('RECEIVED','PROCESSED','REJECTED','RETRY')` [name: 'payment_webhook_status_ck']
+    `jsonb_typeof(payload_evidence) = 'object'` [name: 'payment_webhook_payload_object_ck']
+  }
+  Note: 'Minimize/redact payload evidence; verify signature before state transition and deduplicate by provider event.'
+}
+
+Table refunds {
+  id uuid [pk]
+  payment_transaction_id uuid [not null]
+  amount_vnd bigint [not null]
+  status varchar(20) [not null]
+  reason varchar(1000) [not null]
+  cancellation_policy_id uuid
+  cancellation_policy_snapshot jsonb
+  idempotency_key varchar(128) [not null]
+  provider_reference varchar(180)
+  requested_by_user_id uuid [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  completed_at timestamptz
+  indexes {
+    (payment_transaction_id, created_at) [name: 'refunds_payment_created_ix']
+    (payment_transaction_id, idempotency_key) [unique, name: 'refunds_idempotency_uq']
+  }
+  checks {
+    `amount_vnd > 0` [name: 'refunds_amount_ck']
+    `status in ('REQUESTED','PROCESSING','SUCCEEDED','FAILED','CANCELLED')` [name: 'refunds_status_ck']
+  }
+}
+
+Table coach_pro_subscriptions {
+  id uuid [pk]
+  coach_user_id uuid [not null]
+  status varchar(20) [not null]
+  price_vnd_snapshot bigint [not null]
+  starts_at timestamptz [not null]
+  ends_at timestamptz [not null]
+  cancelled_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (coach_user_id, status, ends_at) [name: 'coach_pro_subscriptions_coach_status_ix']
+  }
+  checks {
+    `status in ('PENDING_PAYMENT','ACTIVE','CANCELLED','EXPIRED','REFUNDED')` [name: 'coach_pro_subscriptions_status_ck']
+    `price_vnd_snapshot >= 0 and ends_at > starts_at` [name: 'coach_pro_subscriptions_period_ck']
+  }
+  Note: 'Partial unique active subscription per Coach; renewal/overlap policy needs product confirmation.'
+}
+
+Table tournaments {
+  id uuid [pk]
+  organizer_user_id uuid [not null]
+  name varchar(180) [not null]
+  description text
+  venue_name varchar(180) [not null]
+  area varchar(80) [not null]
+  time_zone_id varchar(80) [not null]
+  starts_at timestamptz [not null]
+  ends_at timestamptz [not null]
+  registration_deadline timestamptz [not null]
+  status varchar(24) [not null]
+  rules text
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (organizer_user_id, status, starts_at) [name: 'tournaments_owner_status_start_ix']
+    (status, starts_at) [name: 'tournaments_status_start_ix']
+  }
+  checks {
+    `ends_at > starts_at and registration_deadline <= starts_at` [name: 'tournaments_dates_ck']
+    `status in ('DRAFT','PUBLISHED','REGISTRATION_OPEN','LOCKED','IN_PROGRESS','COMPLETED','CANCELLED')` [name: 'tournaments_status_ck']
+  }
+}
+
+Table tournament_categories {
+  id uuid [pk]
+  tournament_id uuid [not null]
+  name varchar(120) [not null]
+  format varchar(10) [not null]
+  skill_level varchar(30)
+  entry_fee_vnd bigint [not null]
+  minimum_entries integer [not null]
+  maximum_entries integer [not null]
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  indexes {
+    (id, tournament_id) [unique, name: 'tournament_categories_id_tournament_uq']
+    (tournament_id, status) [name: 'tournament_categories_tournament_status_ix']
+  }
+  checks {
+    `format in ('SINGLES','DOUBLES')` [name: 'tournament_categories_format_ck']
+    `entry_fee_vnd >= 0 and minimum_entries > 0 and maximum_entries >= minimum_entries` [name: 'tournament_categories_capacity_fee_ck']
+    `status in ('DRAFT','OPEN','LOCKED','COMPLETED','CANCELLED')` [name: 'tournament_categories_status_ck']
+  }
+}
+
+Table tournament_registrations {
+  id uuid [pk]
+  category_id uuid [not null]
+  applicant_user_id uuid [not null]
+  status varchar(24) [not null]
+  entry_fee_vnd_snapshot bigint [not null]
+  commission_rule_id uuid [not null]
+  commission_rate_bps_snapshot integer [not null]
+  commission_vnd_snapshot bigint [not null]
+  payment_fee_vnd_snapshot bigint [not null]
+  cancellation_policy_id uuid [not null]
+  cancellation_policy_snapshot jsonb [not null]
+  rejection_reason varchar(1000)
+  idempotency_key varchar(128) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (id, category_id) [unique, name: 'tournament_registrations_id_category_uq']
+    (category_id, status, created_at) [name: 'tournament_registrations_category_status_ix']
+    (applicant_user_id, created_at) [name: 'tournament_registrations_applicant_ix']
+    (applicant_user_id, idempotency_key) [unique, name: 'tournament_registrations_idempotency_uq']
+  }
+  checks {
+    `status in ('PENDING_PAYMENT','PENDING_REVIEW','APPROVED','REJECTED','CANCELLED','REFUNDED')` [name: 'tournament_registrations_status_ck']
+    `entry_fee_vnd_snapshot >= 0 and commission_vnd_snapshot >= 0 and payment_fee_vnd_snapshot >= 0` [name: 'tournament_registrations_amount_ck']
+    `commission_rate_bps_snapshot between 0 and 10000` [name: 'tournament_registrations_commission_rate_ck']
+    `jsonb_typeof(cancellation_policy_snapshot) = 'object'` [name: 'tournament_registrations_policy_snapshot_ck']
+  }
+}
+
+Table tournament_registration_members {
+  registration_id uuid [not null]
+  category_id uuid [not null]
+  user_id uuid [not null]
+  member_ordinal smallint [not null]
+  active_reservation boolean [not null, default: true]
+  created_at timestamptz [not null]
+  indexes {
+    (registration_id, user_id) [pk]
+    (category_id, user_id) [name: 'tournament_active_member_uq', note: 'Implement as partial unique WHERE active_reservation = true; not an unconditional unique index.']
+    (registration_id, member_ordinal) [unique, name: 'tournament_member_ordinal_uq']
+  }
+  checks {
+    `member_ordinal in (1,2)` [name: 'tournament_member_ordinal_ck']
+  }
+  Note: 'Deferred constraint trigger validates one member for SINGLES and two for DOUBLES. App validates account status/eligibility.'
+}
+
+Table scoring_rules {
+  id uuid [pk]
+  tournament_id uuid [not null]
+  category_id uuid [not null]
+  name varchar(120) [not null]
+  version_no integer [not null]
+  best_of_sets smallint [not null]
+  points_to_win smallint [not null]
+  win_by_points smallint [not null]
+  hard_cap_points smallint
+  status varchar(20) [not null]
+  created_by_user_id uuid [not null]
+  created_at timestamptz [not null]
+  indexes {
+    (category_id, version_no) [unique, name: 'scoring_rules_category_version_uq']
+  }
+  checks {
+    `best_of_sets > 0 and best_of_sets % 2 = 1` [name: 'scoring_rules_best_of_ck']
+    `points_to_win > 0 and win_by_points > 0` [name: 'scoring_rules_points_ck']
+    `hard_cap_points is null or hard_cap_points >= points_to_win` [name: 'scoring_rules_cap_ck']
+    `status in ('DRAFT','ACTIVE','RETIRED')` [name: 'scoring_rules_status_ck']
+  }
+  Note: 'Rules referenced by a match are immutable; create a new version for later matches.'
+}
+
+Table courts {
+  id uuid [pk]
+  tournament_id uuid [not null]
+  name varchar(100) [not null]
+  venue_name varchar(180) [not null]
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  indexes {
+    (tournament_id, name) [unique, name: 'courts_tournament_name_uq']
+  }
+  checks {
+    `status in ('ACTIVE','UNAVAILABLE','RETIRED')` [name: 'courts_status_ck']
+  }
+}
+
+Table referees {
+  id uuid [pk]
+  tournament_id uuid [not null]
+  display_name varchar(120) [not null]
+  phone varchar(32)
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  indexes {
+    (tournament_id, status, display_name) [name: 'referees_tournament_status_ix']
+  }
+  checks {
+    `status in ('ACTIVE','UNAVAILABLE','RETIRED')` [name: 'referees_status_ck']
+  }
+  Note: 'Phone is restricted PII; resource is not an authenticated user.'
+}
+
+Table matches {
+  id uuid [pk]
+  tournament_id uuid [not null]
+  category_id uuid [not null]
+  scoring_rule_id uuid [not null]
+  round_no integer [not null]
+  match_no integer [not null]
+  participant_a_registration_id uuid
+  participant_b_registration_id uuid
+  winner_registration_id uuid
+  court_id uuid
+  referee_id uuid
+  scheduled_start_at timestamptz
+  scheduled_end_at timestamptz
+  status varchar(24) [not null]
+  submitted_by_user_id uuid
+  submitted_at timestamptz
+  confirmed_by_user_id uuid
+  confirmed_at timestamptz
+  published_by_user_id uuid
+  published_at timestamptz
+  next_match_id uuid
+  winner_slot smallint
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (tournament_id, category_id, round_no, match_no) [unique, name: 'matches_bracket_position_uq']
+    (tournament_id, scheduled_start_at) [name: 'matches_tournament_schedule_ix']
+    (court_id, scheduled_start_at) [name: 'matches_court_schedule_ix']
+    (referee_id, scheduled_start_at) [name: 'matches_referee_schedule_ix']
+  }
+  checks {
+    `round_no > 0 and match_no > 0` [name: 'matches_position_ck']
+    `status in ('UNSCHEDULED','SCHEDULED','IN_PROGRESS','RESULT_SUBMITTED','CONFIRMED','PUBLISHED','BYE','CANCELLED')` [name: 'matches_status_ck']
+    `scheduled_end_at is null or (scheduled_start_at is not null and scheduled_end_at > scheduled_start_at)` [name: 'matches_schedule_range_ck']
+    `winner_slot is null or winner_slot in (1,2)` [name: 'matches_winner_slot_ck']
+  }
+  Note: 'Deferred/service invariant: winner must equal participant A/B; participants/category/tournament must match; active schedule ranges must not overlap per court/referee. Use GiST exclusion constraints with btree_gist plus transaction lock.'
+}
+
+Table match_sets {
+  id uuid [pk]
+  match_id uuid [not null]
+  set_no smallint [not null]
+  score_a smallint [not null]
+  score_b smallint [not null]
+  created_at timestamptz [not null]
+  indexes {
+    (match_id, set_no) [unique, name: 'match_sets_match_number_uq']
+  }
+  checks {
+    `set_no > 0 and score_a >= 0 and score_b >= 0 and score_a <> score_b` [name: 'match_sets_score_ck']
+  }
+  Note: 'Application validates each set and match aggregate against the immutable scoring_rules version.'
+}
+
+Table commission_rules {
+  id uuid [pk]
+  product_type varchar(30) [not null]
+  scope_key varchar(120) [not null, default: 'GLOBAL']
+  rate_bps integer [not null]
+  effective_from timestamptz [not null]
+  effective_until timestamptz
+  version_no integer [not null]
+  status varchar(20) [not null]
+  created_by_user_id uuid [not null]
+  created_at timestamptz [not null]
+  indexes {
+    (product_type, scope_key, version_no) [unique, name: 'commission_rules_scope_version_uq']
+    (product_type, scope_key, effective_from) [name: 'commission_rules_effective_ix']
+  }
+  checks {
+    `product_type in ('COURSE','TOURNAMENT')` [name: 'commission_rules_product_ck']
+    `rate_bps between 0 and 10000` [name: 'commission_rules_rate_ck']
+    `effective_until is null or effective_until > effective_from` [name: 'commission_rules_period_ck']
+    `status in ('SCHEDULED','ACTIVE','RETIRED')` [name: 'commission_rules_status_ck']
+  }
+  Note: 'Prevent overlapping effective intervals for the same product/scope with an exclusion constraint or serialized Admin update.'
+}
+
+Table payouts {
+  id uuid [pk]
+  payee_user_id uuid [not null]
+  payee_role_snapshot varchar(20) [not null]
+  period_start date [not null]
+  period_end date [not null]
+  gross_vnd bigint [not null]
+  commission_vnd bigint [not null]
+  net_vnd bigint [not null]
+  status varchar(20) [not null]
+  idempotency_key varchar(128) [not null]
+  approved_by_user_id uuid
+  approved_at timestamptz
+  sent_at timestamptz
+  provider_reference varchar(180)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  row_version integer [not null, default: 1]
+  indexes {
+    (payee_user_id, period_start, period_end) [name: 'payouts_payee_period_ix']
+    (payee_user_id, idempotency_key) [unique, name: 'payouts_idempotency_uq']
+    (status, created_at) [name: 'payouts_status_created_ix']
+  }
+  checks {
+    `payee_role_snapshot in ('COACH','ORGANIZER')` [name: 'payouts_payee_role_ck']
+    `period_end >= period_start and gross_vnd >= 0 and commission_vnd >= 0 and net_vnd >= 0` [name: 'payouts_amount_period_ck']
+    `net_vnd = gross_vnd - commission_vnd` [name: 'payouts_net_ck']
+    `status in ('DRAFT','APPROVED','PROCESSING','PAID','FAILED','CANCELLED')` [name: 'payouts_status_ck']
+  }
+}
+
+Table financial_transactions {
+  id uuid [pk]
+  payment_transaction_id uuid
+  refund_id uuid
+  payout_id uuid
+  entry_type varchar(40) [not null]
+  direction varchar(10) [not null]
+  amount_vnd bigint [not null]
+  currency_code char(3) [not null, default: 'VND']
+  occurred_at timestamptz [not null]
+  correlation_id uuid [not null]
+  description varchar(500)
+  indexes {
+    (occurred_at, entry_type) [name: 'financial_transactions_time_type_ix']
+    (payment_transaction_id) [name: 'financial_transactions_payment_ix']
+    (refund_id) [name: 'financial_transactions_refund_ix']
+    (payout_id) [name: 'financial_transactions_payout_ix']
+  }
+  checks {
+    `num_nonnulls(payment_transaction_id, refund_id, payout_id) = 1` [name: 'financial_transactions_one_source_ck']
+    `direction in ('CREDIT','DEBIT') and amount_vnd >= 0 and currency_code = 'VND'` [name: 'financial_transactions_amount_ck']
+  }
+  Note: 'Append-only ledger; database runtime role receives INSERT/SELECT only.'
+}
+
+Table notifications {
+  id uuid [pk]
+  recipient_user_id uuid [not null]
+  notification_type varchar(60) [not null]
+  title varchar(180) [not null]
+  body varchar(2000) [not null]
+  course_id uuid
+  course_enrollment_id uuid
+  tournament_id uuid
+  tournament_registration_id uuid
+  match_id uuid
+  created_at timestamptz [not null]
+  read_at timestamptz
+  indexes {
+    (recipient_user_id, read_at, created_at) [name: 'notifications_recipient_unread_ix']
+  }
+  checks {
+    `num_nonnulls(course_id, course_enrollment_id, tournament_id, tournament_registration_id, match_id) <= 1` [name: 'notifications_one_resource_ck']
+  }
+}
+
+Table outbox_messages {
+  id uuid [pk]
+  event_name varchar(120) [not null]
+  event_version integer [not null]
+  aggregate_type varchar(80) [not null]
+  aggregate_id uuid [not null]
+  payload jsonb [not null]
+  occurred_at timestamptz [not null]
+  available_at timestamptz [not null]
+  published_at timestamptz
+  attempt_count integer [not null, default: 0]
+  last_error_code varchar(80)
+  indexes {
+    (published_at, available_at, occurred_at) [name: 'outbox_pending_ix']
+    (aggregate_type, aggregate_id, occurred_at) [name: 'outbox_aggregate_ix']
+  }
+  checks {
+    `event_version > 0 and attempt_count >= 0 and jsonb_typeof(payload) = 'object'` [name: 'outbox_payload_ck']
+  }
+}
+
+Table system_settings {
+  setting_key varchar(120) [pk]
+  value jsonb [not null]
+  version_no integer [not null]
+  updated_by_user_id uuid [not null]
+  updated_at timestamptz [not null]
+  checks {
+    `version_no > 0` [name: 'system_settings_version_ck']
+  }
+  Note: 'Do not place commission or cancellation policy history here; use versioned typed tables.'
+}
+
+Table idempotency_records {
+  id uuid [pk]
+  actor_user_id uuid [not null]
+  operation varchar(120) [not null]
+  idempotency_key varchar(128) [not null]
+  request_hash bytea [not null]
+  status varchar(20) [not null]
+  response_status smallint
+  response_snapshot jsonb
+  created_at timestamptz [not null]
+  expires_at timestamptz [not null]
+  indexes {
+    (actor_user_id, operation, idempotency_key) [unique, name: 'idempotency_actor_operation_key_uq']
+    (expires_at) [name: 'idempotency_expiry_ix']
+  }
+  checks {
+    `status in ('IN_PROGRESS','COMPLETED','FAILED') and expires_at > created_at` [name: 'idempotency_state_expiry_ck']
+    `response_snapshot is null or jsonb_typeof(response_snapshot) = 'object'` [name: 'idempotency_response_object_ck']
+  }
+  Note: 'Do not store authorization headers, raw token values or full PII response bodies. Store only an allow-listed safe replay snapshot.'
+}
+
+// Identity and profile relationships
+Ref: refresh_sessions.user_id > users.id [delete: restrict, update: no action]
+Ref: refresh_sessions.replaced_by_session_id > refresh_sessions.id [delete: restrict, update: no action]
+Ref: student_profiles.user_id - users.id [delete: restrict, update: no action]
+Ref: coach_profiles.user_id - users.id [delete: restrict, update: no action]
+Ref: organizer_profiles.user_id - users.id [delete: restrict, update: no action]
+Ref: coach_applications.user_id > users.id [delete: restrict, update: no action]
+Ref: coach_applications.reviewed_by_user_id > users.id [delete: restrict, update: no action]
+Ref: audit_logs.actor_user_id > users.id [delete: set null, update: no action]
+Ref: cancellation_policies.created_by_user_id > users.id [delete: restrict, update: no action]
+
+// Course relationships
+Ref: courses.coach_user_id > coach_profiles.user_id [delete: restrict, update: no action]
+Ref: course_sessions.course_id > courses.id [delete: restrict, update: no action]
+Ref: course_enrollments.course_id > courses.id [delete: restrict, update: no action]
+Ref: course_enrollments.student_user_id > student_profiles.user_id [delete: restrict, update: no action]
+Ref: course_enrollments.commission_rule_id > commission_rules.id [delete: restrict, update: no action]
+Ref: course_enrollments.cancellation_policy_id > cancellation_policies.id [delete: restrict, update: no action]
+Ref: course_reviews.enrollment_id > course_enrollments.id [delete: restrict, update: no action]
+
+// Payment and subscription relationships
+Ref: payment_transactions.payer_user_id > users.id [delete: restrict, update: no action]
+Ref: payment_transactions.course_enrollment_id > course_enrollments.id [delete: restrict, update: no action]
+Ref: payment_transactions.tournament_registration_id > tournament_registrations.id [delete: restrict, update: no action]
+Ref: payment_transactions.coach_pro_subscription_id > coach_pro_subscriptions.id [delete: restrict, update: no action]
+Ref: payment_webhook_events.payment_transaction_id > payment_transactions.id [delete: restrict, update: no action]
+Ref: refunds.payment_transaction_id > payment_transactions.id [delete: restrict, update: no action]
+Ref: refunds.cancellation_policy_id > cancellation_policies.id [delete: restrict, update: no action]
+Ref: refunds.requested_by_user_id > users.id [delete: restrict, update: no action]
+Ref: coach_pro_subscriptions.coach_user_id > coach_profiles.user_id [delete: restrict, update: no action]
+
+// Tournament, scoring and match relationships
+Ref: tournaments.organizer_user_id > organizer_profiles.user_id [delete: restrict, update: no action]
+Ref: tournament_categories.tournament_id > tournaments.id [delete: restrict, update: no action]
+Ref: tournament_registrations.category_id > tournament_categories.id [delete: restrict, update: no action]
+Ref: tournament_registrations.applicant_user_id > student_profiles.user_id [delete: restrict, update: no action]
+Ref: tournament_registrations.commission_rule_id > commission_rules.id [delete: restrict, update: no action]
+Ref: tournament_registrations.cancellation_policy_id > cancellation_policies.id [delete: restrict, update: no action]
+Ref: tournament_registration_members.(registration_id, category_id) > tournament_registrations.(id, category_id) [delete: restrict, update: no action]
+Ref: tournament_registration_members.category_id > tournament_categories.id [delete: restrict, update: no action]
+Ref: tournament_registration_members.user_id > users.id [delete: restrict, update: no action]
+Ref: scoring_rules.(category_id, tournament_id) > tournament_categories.(id, tournament_id) [delete: restrict, update: no action]
+Ref: scoring_rules.created_by_user_id > users.id [delete: restrict, update: no action]
+Ref: courts.tournament_id > tournaments.id [delete: restrict, update: no action]
+Ref: referees.tournament_id > tournaments.id [delete: restrict, update: no action]
+Ref: matches.(category_id, tournament_id) > tournament_categories.(id, tournament_id) [delete: restrict, update: no action]
+Ref: matches.scoring_rule_id > scoring_rules.id [delete: restrict, update: no action]
+Ref: matches.participant_a_registration_id > tournament_registrations.id [delete: restrict, update: no action]
+Ref: matches.participant_b_registration_id > tournament_registrations.id [delete: restrict, update: no action]
+Ref: matches.winner_registration_id > tournament_registrations.id [delete: restrict, update: no action]
+Ref: matches.court_id > courts.id [delete: restrict, update: no action]
+Ref: matches.referee_id > referees.id [delete: restrict, update: no action]
+Ref: matches.next_match_id > matches.id [delete: restrict, update: no action]
+Ref: matches.submitted_by_user_id > users.id [delete: restrict, update: no action]
+Ref: matches.confirmed_by_user_id > users.id [delete: restrict, update: no action]
+Ref: matches.published_by_user_id > users.id [delete: restrict, update: no action]
+Ref: match_sets.match_id > matches.id [delete: restrict, update: no action]
+
+// Finance and system relationships
+Ref: commission_rules.created_by_user_id > users.id [delete: restrict, update: no action]
+Ref: payouts.payee_user_id > users.id [delete: restrict, update: no action]
+Ref: payouts.approved_by_user_id > users.id [delete: restrict, update: no action]
+Ref: financial_transactions.payment_transaction_id > payment_transactions.id [delete: restrict, update: no action]
+Ref: financial_transactions.refund_id > refunds.id [delete: restrict, update: no action]
+Ref: financial_transactions.payout_id > payouts.id [delete: restrict, update: no action]
+Ref: notifications.recipient_user_id > users.id [delete: restrict, update: no action]
+Ref: notifications.course_id > courses.id [delete: restrict, update: no action]
+Ref: notifications.course_enrollment_id > course_enrollments.id [delete: restrict, update: no action]
+Ref: notifications.tournament_id > tournaments.id [delete: restrict, update: no action]
+Ref: notifications.tournament_registration_id > tournament_registrations.id [delete: restrict, update: no action]
+Ref: notifications.match_id > matches.id [delete: restrict, update: no action]
+Ref: system_settings.updated_by_user_id > users.id [delete: restrict, update: no action]
+Ref: idempotency_records.actor_user_id > users.id [delete: restrict, update: no action]
