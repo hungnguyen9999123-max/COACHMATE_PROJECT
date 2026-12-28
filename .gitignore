@@ -4,3 +4,12 @@ coverage/
 .vite/
 *.local
 *.log
+CoachMate.Backend/.env
+CoachMate.Backend/**/bin/
+CoachMate.Backend/**/obj/
+# ASP.NET Core AppSettings
+**/appsettings.json
+**/appsettings.*.json
+
+# Keep example configuration
+!**/appsettings.example.json

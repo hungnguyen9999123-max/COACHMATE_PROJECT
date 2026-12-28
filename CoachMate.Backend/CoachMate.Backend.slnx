@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CoachMate.API/CoachMate.API.csproj" />
+    <Project Path="src/CoachMate.Application/CoachMate.Application.csproj" />
+    <Project Path="src/CoachMate.Domain/CoachMate.Domain.csproj" />
+    <Project Path="src/CoachMate.Infrastructure/CoachMate.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CoachMate.IntegrationTests/CoachMate.IntegrationTests.csproj" />
+  </Folder>
+</Solution>
